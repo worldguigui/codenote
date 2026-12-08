@@ -207,6 +207,8 @@ HashMap 用「**数组 + 链表 + 红黑树**」的混合结构实现 O(1) 期�
 
 ### 关键机制 / 原理
 
+**先区分哈希与键相等**：HashMap 不是把 `hashCode` 本身当作 key。它先用 hash 定位桶；桶内节点保存 hash、key 和 value，随后比较 hash，并用引用相同（`==`）或 `equals()` 判断是否为同一个键。因此，不同对象即使 `hashCode()` 相同，只要 `equals()` 为 `false`，仍可作为两个不同键共存于同一桶；若 `equals()` 为 `true`，则必须遵守相同 hashCode 的约定，后一次 put 会更新已有键的 value。
+
 **① hash 扰动**
 
 ```java

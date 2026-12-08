@@ -8,7 +8,7 @@
 
 ### 一句话本质
 
-CAS（Compare-And-Swap）是 CPU 提供的**硬件级原子指令**： 「比较内存值和期望值，相等才交换为新值，整个动作一条指令完成」——它是 `AtomicInteger`、`LongAdder`、`ConcurrentHashMap` 等无锁并发工具的底层引擎，用「乐观重试」替代「悲观加锁」。
+CAS（Compare-And-Swap）是一种**原子比较并交换语义**：比较当前值与期望值，相等才写入新值，并将比较与写入作为一个不可分割的原子动作。JVM 通常借助目标平台的原子指令实现，但不应把它说成所有架构上都必定是一条相同的 CPU 指令。它是 `AtomicInteger` 等并发工具的基础，可用「乐观重试」替代部分加锁场景。
 
 ### 关键机制 / 原理
 
@@ -17,8 +17,8 @@ CAS(V, E, N)：V=内存地址当前值，E=期望值，N=新值
   if (V == E) { V = N; return true; }
   else return false;   // 说明别人改过了，调用方自行重试（自旋）
 
-Java 里由 Unsafe.compareAndSwapInt 调用 CPU 的 cmpxchg 指令
-（多核下配合 lock 前缀保证缓存行级原子性）
+JDK 8 的实现可通过 `Unsafe.compareAndSwapInt` 使用平台原子操作；
+较新 JDK 也使用 VarHandle 等机制。具体指令和内存屏障取决于 JVM 与 CPU 架构。
 ```
 
 `AtomicInteger.incrementAndGet()` 的实现就是**自旋 CAS**：
@@ -104,7 +104,7 @@ public class CasDemo {
 
 **问法 3：CAS 的局限性？**
 
-要点：三问题——ABA、自旋空转（高竞争退化）、单变量限制。追问「LongAdder 为什么快」：把一个热点 value 拆成 base + Cell[]，写分散到不同 Cell（伪共享 @Contended 处理），读时求和——牺牲读精度换写吞吐，适合统计场景。
+要点：三问题——ABA、自旋空转（高竞争退化）、单变量限制。追问「LongAdder 为什么快」：把一个热点 value 拆成 base + Cell[]，写分散到不同 Cell，读时求和；高并发更新期间 `sum()` 不是原子快照，但并发更新停止后结果准确，适合统计吞吐优先的场景。
 
 ### 常见误区 / 易错点
 
@@ -145,7 +145,7 @@ unlock()：state-1；减到 0 → owner 置 null → unpark 队列头后继
 | 超时 | 无 | `tryLock(3, SECONDS)` |
 | 公平性 | 非公平 | 可选公平/非公平 |
 | 条件变量 | 一个（wait/notify） | 多个 `Condition`（精准唤醒分组） |
-| 性能 | JDK 6+ 基本持平 | 基本持平 |
+| 性能 | 依场景与 JDK 实现而变 | 依场景与 JDK 实现而变 |
 
 **公平 vs 非公平**：非公平——新来的线程直接 CAS 抢锁，抢到就插队（吞吐高，可能饿死）；公平——严格按 AQS 队列顺序（无插队，吞吐低）。**默认非公平**，因为大多数场景吞吐更重要；synchronized 只有非公平。
 
@@ -204,7 +204,7 @@ public class ReentrantDemo {
 ### 常见误区 / 易错点
 
 1. **unlock 不放 finally**——最常见也最致命，异常路径漏解锁导致后续全部死锁。
-2. **以为 ReentrantLock 性能远超 synchronized**——JDK 6 锁升级后基本持平，「性能」不再是选型理由。
+2. **以为 ReentrantLock 性能远超 synchronized**——现代 JDK 对两者都有优化，性能取决于具体场景；通常应按中断、超时、公平性和 Condition 等语义选型。
 3. **公平锁默认值记反**——默认非公平。
 4. **以为 lock() 期间能被 interrupt 唤醒**——lock() 不响应中断，要用 lockInterruptibly()。
 5. **Condition 忘了先 lock 才能 await**——和 wait 必须持有 monitor 同理。
@@ -398,7 +398,7 @@ ThreadPoolExecutor(
     handler)            拒绝策略：全满时的处理
 
 常用队列：LinkedBlockingQueue(默认无界!)/ArrayBlockingQueue(有界)/SynchronousQueue(不存任务，直接交接)
-拒绝策略：AbortPolicy(默认,抛异常) / CallerRunsPolicy(调用者线程自己执行,天然限流)
+拒绝策略：AbortPolicy(默认,抛异常) / CallerRunsPolicy(调用者线程自己执行,可形成反压；线程池已关闭时不会执行任务)
          / DiscardPolicy(静默丢弃) / DiscardOldestPolicy(丢最老的)
 ```
 
@@ -457,7 +457,7 @@ public class PoolDemo {
                         return new Thread(r, "biz-pool-" + (++n)); // ★必须命名
                     }
                 },
-                new ThreadPoolExecutor.CallerRunsPolicy()); // 拒绝时调用者自己跑
+                new ThreadPoolExecutor.CallerRunsPolicy()); // 未关闭时由调用者执行被拒任务
 
         for (int i = 1; i <= 8; i++) {                  // 8 个任务
             int id = i;
@@ -470,7 +470,7 @@ public class PoolDemo {
         }
         pool.shutdown();
         // 预期观察：1,2 直接建核心线程；3,4 入队；5,6 开临时线程；
-        // 7,8 触发 CallerRunsPolicy——由 main 线程自己执行（阻塞提交，天然限流）
+        // 7,8 触发 CallerRunsPolicy——由 main 线程执行并阻塞提交，形成反压
     }
 }
 ```
